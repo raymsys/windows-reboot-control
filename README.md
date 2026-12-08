@@ -1,77 +1,111 @@
-# 재부팅 차단기
+# Restart Guard
 
-며칠씩 걸리는 학습이나 시뮬레이션을 Windows PC에서 돌리다 보면, 그사이 Windows 업데이트가 PC를 재부팅해 작업이 끊길 수 있습니다. 재부팅 차단기는 이 자동 재부팅만 막는 프로그램입니다. 업데이트 다운로드와 설치는 그대로 진행됩니다.
+[한국어](README.ko.md)
 
-창에는 [재부팅 차단]과 [차단 해제] 버튼 두 개가 있고, 설치 과정 없이 실행 파일 하나로 동작합니다.
+- Keeps Windows Update from restarting the PC during long training runs or simulations
+- Updates still download and install; only the automatic restart is held back
+- Single executable, no installation
+- UI in Korean when the Windows display language is Korean, English otherwise
 
-## 요구 사항
+## Window and buttons
 
-- Windows 11 24H2 이상, 2026년 2월 보안 업데이트(KB5077181, 빌드 26100.7840) 이후
-- Pro, Enterprise, Education, IoT Enterprise 에디션 (Home 에디션은 지원하지 않습니다)
-- 켜고 끌 때 관리자 승인
-- Intune 같은 MDM으로 Windows 업데이트 정책을 관리하는 PC에서는 켜지지 않습니다.
+### Buttons
 
-## 사용법
+- Block restarts
+  - Turns the restart block on
+  - Shows the UAC prompt for administrator approval
+  - Writes the maintenance window policy and registers the renewal task
+  - In the "Check required" state, repairs the policy and the task
+  - Disabled while the block is on and healthy, or when there is a conflict
+- Allow restarts
+  - Turns the block off and returns Windows to its default behavior
+  - Removes only the policy values and the task this program created
+  - Disabled when there is nothing to remove
 
-1. `bin/재부팅차단기.exe`를 내려받아 실행합니다.
-2. [재부팅 차단]을 누르고 UAC 창에서 승인합니다. 창에 "장치 차단 설정 켜짐"이 나오면 적용된 것입니다.
-3. 작업이 끝나면 PC를 직접 재부팅해 대기 중인 업데이트를 마무리합니다.
-4. 차단이 더 필요 없으면 [차단 해제]를 누릅니다.
+### Status
 
-프로그램을 지울 때는 먼저 [차단 해제]를 누르세요. 실행 파일만 지우면 정책 값과 예약 작업이 남습니다.
+| Status | Meaning |
+|---|---|
+| Restart block is on | The block is in effect |
+| Restart block is off | Not blocking |
+| Check required | Only part of the policy or task is left. Click Block restarts to repair |
+| Conflict detected | Another maintenance window policy or a task with the same name exists |
+| Older setting in use | A setting from an earlier version is left. Click Block restarts to switch |
 
-## 동작 방식
+- Status is read again every 15 seconds and whenever the window is activated
+- The note at the bottom gets an extra line when an update is waiting for a restart
 
-Windows 11의 유지 관리 기간(maintenance window) 정책을 씁니다. 업데이트 동작을 정해 둔 시간 안에서만 하게 하는 정책인데, 재부팅만 기간에 묶고 기간은 이미 지나간 어제 0시부터 2시간으로 잡습니다. 앞으로 남은 기간이 없으니 자동 재부팅도 일어나지 않습니다.
+## Requirements
+
+- Windows 11 24H2 or later with the February 2026 security update (KB5077181, build 26100.7840) or newer
+- Pro, Enterprise, Education or IoT Enterprise edition (Home not supported)
+- Administrator approval to turn the block on or off
+- Not supported on PCs whose Windows Update policies are managed through MDM such as Intune
+
+## Usage
+
+1. Download and run `bin/RestartGuard.exe`
+2. Click Block restarts, approve the UAC prompt, check for "Restart block is on"
+3. When the job is done, restart the PC yourself so pending updates can finish
+4. Click Allow restarts when the block is no longer needed
+
+- Click Allow restarts before deleting the program
+- Deleting only the executable leaves the policy values and the scheduled task behind
+
+## How it works
+
+- Uses the Windows 11 maintenance window policy
+- Only restarts are tied to the window (`MaintenanceWindowUpdateActions` = 3)
+- The window is a one-time slot from 00:00 to 02:00 yesterday
+  - It has already passed, so no time is left for an automatic restart
+  - Today's date is avoided because turning the block on between 00:00 and 02:00 would fall inside the window
+- Windows ignores one-time windows more than 90 days old, so a scheduled task renews the date every day
+  - Task name `LocalRestartGuard-RenewWindow-v3`, runs as SYSTEM
+  - Runs daily at 03:00 and at startup, sets the start date back to yesterday
+  - Passes a fixed command to the built-in Windows PowerShell in System32
+  - Never runs an executable from a location the user can modify
+- Registry changes go through a KTM transaction; on failure nothing is changed
+- A maintenance window set up by someone else is left alone and shown as a conflict
+- Values left by earlier versions (active hours, `NoAutoRebootWithLoggedOnUsers`) are cleaned up
 
 ```text
 HKLM\SOFTWARE\Policies\Microsoft\Windows\WindowsUpdate
   MaintenanceWindowEnabled               REG_DWORD  1
-  MaintenanceWindowUpdateActions         REG_DWORD  3   (재부팅만)
-  MaintenanceWindowRepeatScheduleOption  REG_DWORD  1   (반복 안 함)
-  MaintenanceWindowStartDate             REG_SZ     어제 날짜
+  MaintenanceWindowUpdateActions         REG_DWORD  3   (restart only)
+  MaintenanceWindowRepeatScheduleOption  REG_DWORD  1   (no repeat)
+  MaintenanceWindowStartDate             REG_SZ     yesterday
   MaintenanceWindowStartTime             REG_SZ     00:00
   MaintenanceWindowDurationHours         REG_DWORD  2
-  LocalRestartGuard_Window_v3            REG_SZ     어제 날짜 (이 프로그램이 쓴 값이라는 표시)
+  LocalRestartGuard_Window_v3            REG_SZ     yesterday (marks the values as written by this program)
 ```
 
-Windows는 90일보다 오래된 한 번짜리 기간을 무시합니다. 그래서 `LocalRestartGuard-RenewWindow-v3` 예약 작업이 SYSTEM 계정으로 매일 03:00와 부팅할 때 시작 날짜를 어제로 다시 씁니다. 이 작업은 사용자가 바꿀 수 있는 위치에 있는 실행 파일을 부르지 않고, System32의 Windows PowerShell에 고정된 명령을 넘겨 실행합니다.
+## What it cannot block
 
-그 밖에는 이렇게 동작합니다.
+- Updates past their deadline on PCs with a deadline policy
+- A restart that was already under way before the block was turned on
+- A restart the user starts manually
 
-- 레지스트리는 트랜잭션(KTM)으로 바꿉니다. 중간에 실패하면 아무 값도 바뀌지 않습니다.
-- 다른 관리자가 잡아 둔 유지 관리 기간이 있으면 건드리지 않고 충돌로 표시합니다.
-- [차단 해제]는 이 프로그램이 쓴 값과 예약 작업만 지웁니다.
-- 이전 버전이 쓰던 사용 시간 값과 `NoAutoRebootWithLoggedOnUsers` 값이 남아 있으면 정리합니다.
+## Building
 
-## 막지 못하는 경우
+- Run `build.cmd` on Windows
+- Uses the `csc.exe` that ships with .NET Framework 4.x
+- Output: `bin\RestartGuard.exe`
 
-- 기한(deadline) 정책이 걸린 PC에서 기한이 지난 업데이트
-- 재시작 절차가 이미 시작된 뒤에 켠 경우
-- 사용자가 직접 재시작을 고른 경우
-
-## 빌드
-
-Windows에 들어 있는 .NET Framework 4.x의 `csc.exe`로 빌드합니다. `src` 폴더에서 실행하세요.
-
-```bat
-C:\Windows\Microsoft.NET\Framework64\v4.0.30319\csc.exe /target:winexe /codepage:65001 /win32icon:Guard.ico /win32manifest:app.manifest /out:재부팅차단기.exe RestartGuard.cs GuardWindow.cs RenewalTask.cs
-```
-
-| 파일 | 내용 |
+| File | Contents |
 |---|---|
-| `src/RestartGuard.cs` | 정책 값 읽기와 쓰기, 실행 인자 처리 |
-| `src/GuardWindow.cs` | 창과 상태 표시 |
-| `src/RenewalTask.cs` | 시작 날짜를 갱신하는 예약 작업 |
-| `src/app.manifest` | 일반 권한 실행, DPI 설정 |
-| `src/Guard.ico` | 아이콘 |
-| `bin/재부팅차단기.exe` | 위 명령으로 빌드한 실행 파일 |
+| `src/RestartGuard.cs` | Reading and writing the policy values, command-line handling |
+| `src/GuardWindow.cs` | Window and status display |
+| `src/RenewalTask.cs` | Scheduled task that renews the start date |
+| `src/Strings.cs` | Korean and English UI text |
+| `src/app.manifest` | Runs without elevation, DPI awareness |
+| `src/Guard.ico` | Icon |
+| `bin/RestartGuard.exe` | Executable |
 
-## 라이선스
+## License
 
-MIT 라이선스로 배포합니다. 자세한 내용은 [LICENSE](LICENSE)를 보세요.
+- MIT ([LICENSE](LICENSE))
 
-## 참고
+## References
 
 - [Enforce update compliance with maintenance windows](https://learn.microsoft.com/en-us/windows/deployment/update/enforce-update-compliance-maintenance-windows)
 - [Update Policy CSP](https://learn.microsoft.com/en-us/windows/client-management/mdm/policy-csp-update)
